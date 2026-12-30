@@ -266,6 +266,22 @@ public class TestRequestGetContextPath {
     }
 
 
+    /*
+     * A long run of slashes before the context path must not create a candidate for every slash. Each candidate is
+     * decoded and normalized so that would be O(n^2) (or worse) in the length of the URI.
+     */
+    @Test(timeout = 10000)
+    public void testGetContextPathEncodedLongRunOfSlashes() {
+        StringBuilder slashes = new StringBuilder();
+        for (int i = 0; i < 100000; i++) {
+            slashes.append('/');
+        }
+        doTestGetContextPathEncoded("/test", "/x" + slashes + "../test/target", "/x" + slashes + "../test");
+        doTestGetContextPathEncoded("/test", "/test" + slashes + "target", "/test");
+        doTestGetContextPathEncoded("/a/b", "/a" + slashes + "b/target", "/a" + slashes + "b");
+    }
+
+
     private static void doTestGetContextPathEncoded(String canonicalContextPath, String requestUri, String expected,
             String encodedSolidusHandling) {
         Connector connector = new Connector();
