@@ -2064,29 +2064,16 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             }
         }
 
-        int made;
-        synchronized (original) {
-            synchronized (this) {
-                /*
-                 * If the stream being replaced is still in the backlog (usually
-                 * because it has been reset) remove the stream from the backlog
-                 * along with its allocation request. This must be done even if
-                 * the stream has already been removed from the stream map
-                 * otherwise the stream and its allocation request will be
-                 * retained until the connection closes or the backlog is
-                 * cleared.
-                 */
-                if (backLogStreams.remove(original)) {
-                    // Remove unallocated request from the backlog
-                    backLogSize -= original.getConnectionAllocationRequested();
-                    // Not strictly necessary, but set for consistency
-                    original.setConnectionAllocationRequested(0);
-                }
-                made = original.getConnectionAllocationMade();
-                // Not strictly necessary, but set for consistency
-                original.setConnectionAllocationMade(0);
-            }
-        }
+        /*
+         * If the stream being replaced is still in the backlog (usually
+         * because it has been reset) remove the stream from the backlog
+         * along with its allocation request. This must be done even if
+         * the stream has already been removed from the stream map
+         * otherwise the stream and its allocation request will be
+         * retained until the connection closes or the backlog is
+         * cleared.
+         */
+        int made = removeFromBackLog(original);
 
         /*
          * If the stream had received an allocation but not used it, return that
@@ -2105,6 +2092,31 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+
+    /*
+     * Removes the stream from the backlog (if present) along with its unallocated request. Any allocation the stream has
+     * been granted but not used is cleared and returned so the caller can return it to the connection window. Used when
+     * the stream will not write any more data, either because it is being replaced or because it has been reset (e.g.
+     * during a sendfile response) but has not yet been replaced.
+     */
+    int removeFromBackLog(AbstractNonZeroStream stream) {
+        int made;
+        synchronized (stream) {
+            synchronized (this) {
+                if (backLogStreams.remove(stream)) {
+                    // Remove unallocated request from the backlog
+                    backLogSize -= stream.getConnectionAllocationRequested();
+                    // Not strictly necessary, but set for consistency
+                    stream.setConnectionAllocationRequested(0);
+                }
+                made = stream.getConnectionAllocationMade();
+                // Cleared so the allocation can only be returned once
+                stream.setConnectionAllocationMade(0);
+            }
+        }
+        return made;
     }
 
 
