@@ -18,6 +18,10 @@ package org.apache.catalina.servlets;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -269,6 +273,89 @@ public class TestWebdavServlet extends TomcatBaseTest {
         client.connect();
         client.processRequest(true);
         Assert.assertTrue(client.getResponseLine(), client.isResponse413());
+    }
+
+
+    /*
+     * A COPY (or MOVE) of a collection that contains WEB-INF or META-INF (i.e. the web application root) must not copy
+     * the special directories to a location where they are accessible unless access to the special paths has been
+     * enabled. The copy of the web application root recurses into each member of the root so this tests that the
+     * special directories are skipped when they are reached during that recursion.
+     */
+    @Test
+    public void testCopySkipsSpecialPaths() throws Exception {
+        File tempWebapp = doTestCopySpecialPaths(false);
+
+        // The special directories must not have been copied
+        Assert.assertFalse(new File(tempWebapp, "copy-web-inf/secret.txt").exists());
+        Assert.assertFalse(new File(tempWebapp, "copy-web-inf").exists());
+        Assert.assertFalse(new File(tempWebapp, "copy-meta-inf/secret.txt").exists());
+        Assert.assertFalse(new File(tempWebapp, "copy-meta-inf").exists());
+        // And can't be read via the copies
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/copy-web-inf/secret.txt", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+        rc = getUrl("http://localhost:" + getPort() + "/copy-meta-inf/secret.txt", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+
+        // Other content is still copied
+        Assert.assertTrue(new File(tempWebapp, "copy-public/index.txt").exists());
+    }
+
+
+    /*
+     * Control for the test above. With access to the special paths enabled, they are copied.
+     */
+    @Test
+    public void testCopySpecialPathsAllowed() throws Exception {
+        File tempWebapp = doTestCopySpecialPaths(true);
+
+        Assert.assertTrue(new File(tempWebapp, "copy-web-inf/secret.txt").exists());
+        Assert.assertTrue(new File(tempWebapp, "copy-meta-inf/secret.txt").exists());
+        Assert.assertTrue(new File(tempWebapp, "copy-public/index.txt").exists());
+    }
+
+
+    private File doTestCopySpecialPaths(boolean allowSpecialPaths) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // Create a temp webapp that can be safely written to
+        File tempWebapp = new File(getTemporaryDirectory(), "webdav-copy" + UUID.randomUUID());
+        Assert.assertTrue(new File(tempWebapp, "WEB-INF").mkdirs());
+        Assert.assertTrue(new File(tempWebapp, "META-INF").mkdirs());
+        Assert.assertTrue(new File(tempWebapp, "public").mkdirs());
+        addDeleteOnTearDown(tempWebapp);
+        byte[] secret = "secret".getBytes(StandardCharsets.ISO_8859_1);
+        Files.write(new File(tempWebapp, "WEB-INF/secret.txt").toPath(), secret);
+        Files.write(new File(tempWebapp, "META-INF/secret.txt").toPath(), secret);
+        Files.write(new File(tempWebapp, "public/index.txt").toPath(), "public".getBytes(StandardCharsets.ISO_8859_1));
+
+        Context ctxt = tomcat.addContext("", tempWebapp.getAbsolutePath());
+
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", servlet);
+        webdavServlet.addInitParameter("readonly", "false");
+        webdavServlet.addInitParameter("allowSpecialPaths", Boolean.toString(allowSpecialPaths));
+        webdavServlet.setLoadOnStartup(1);
+
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        /*
+         * Copying the web application root recurses into each member of the root, including WEB-INF and META-INF.
+         * Copying the root to a collection within it also recurses into the copy so call the recursive copy for each
+         * member of the root directly.
+         */
+        Method copyResource =
+                WebdavServlet.class.getDeclaredMethod("copyResource", Hashtable.class, String.class, String.class);
+        copyResource.setAccessible(true);
+        Hashtable<String,Integer> errorList = new Hashtable<>();
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/WEB-INF", "/copy-web-inf"));
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/META-INF", "/copy-meta-inf"));
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/public", "/copy-public"));
+        Assert.assertTrue(errorList.toString(), errorList.isEmpty());
+
+        return tempWebapp;
     }
 
 
