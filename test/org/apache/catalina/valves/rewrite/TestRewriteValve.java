@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
@@ -759,6 +760,78 @@ public class TestRewriteValve extends TomcatBaseTest {
         // The session ID requested for context /a must not leak into /b
         Assert.assertFalse(body, body.contains(SESSION_MARKER));
         Assert.assertEquals("null", body.trim());
+    }
+
+
+    @Test
+    public void testFinalReplyForbiddenWithoutRewrite() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^(/c/.*)$ $1 [F]", HttpServletResponse.SC_FORBIDDEN);
+    }
+
+
+    @Test
+    public void testFinalReplyGoneWithoutRewrite() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^(/c/.*)$ $1 [G]", HttpServletResponse.SC_GONE);
+    }
+
+
+    @Test
+    public void testFinalReplyRedirectWithoutRewrite() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^(/c/.*)$ $1 [R=302]", HttpServletResponse.SC_FOUND);
+    }
+
+
+    @Test
+    public void testFinalReplyForbiddenNoSubstitution() throws Exception {
+        doTestFinalReplyWithoutRewrite("RewriteRule ^/c/.*$ - [F]", HttpServletResponse.SC_FORBIDDEN);
+    }
+
+
+    private void doTestFinalReplyWithoutRewrite(String config, int expectedStatusCode) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(config);
+
+        CountingServlet servlet = new CountingServlet();
+        Tomcat.addServlet(ctx, "counting", servlet);
+        ctx.addServletMappingDecoded("/c/*", "counting");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        Map<String, List<String>> resHead = new HashMap<>();
+        int rc = methodUrl("http://localhost:" + getPort() + "/c/x", res,
+                DEFAULT_CLIENT_TIMEOUT_MS, null, resHead, "GET", false);
+
+        Assert.assertEquals(expectedStatusCode, rc);
+        // A final reply must not be followed by processing in the next valve
+        Assert.assertEquals(0, servlet.getCount());
+    }
+
+
+    private static class CountingServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private final AtomicInteger count = new AtomicInteger();
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            count.incrementAndGet();
+            resp.setContentType("text/plain");
+            resp.getWriter().print("REACHED");
+        }
+
+        int getCount() {
+            return count.get();
+        }
     }
 
 
